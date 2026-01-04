@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>作业扫码登记系统 - 移动优化版</title>
+    <script src="https://unpkg.com/html5-qrcode" type="text/javascript"></script>
+    <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
+        body { background: #f4f7f9; padding: 15px; color: #333; }
+        .container { max-width: 600px; margin: 0 auto; background: white; border-radius: 20px; padding: 20px; box-shadow: 0 10px 25px rgba(0,0,0,0.05); }
+        
+        .header { text-align: center; margin-bottom: 20px; }
+        .header h1 { font-size: 24px; color: #1a1a1a; margin-bottom: 5px; }
+        .header .subtitle { color: #888; font-size: 13px; }
+        
+        .form-group { margin-bottom: 12px; }
+        .form-group label { display: block; margin-bottom: 5px; font-size: 14px; font-weight: 600; color: #555; }
+        .form-control { width: 100%; padding: 14px; border: 1px solid #ddd; border-radius: 12px; font-size: 16px; -webkit-appearance: none; }
+        
+        .buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 20px 0; }
+        .btn { padding: 15px; border: none; border-radius: 12px; font-size: 16px; font-weight: 600; cursor: pointer; display: flex; align-items: center; justify-content: center; transition: opacity 0.2s; }
+        .btn:active { opacity: 0.7; }
+        .btn-primary { background: #007AFF; color: white; grid-column: span 2; } /* 突出开始扫描 */
+        .btn-success { background: #34C759; color: white; }
+        .btn-danger { background: #FF3B30; color: white; }
+        .btn-secondary { background: #E5E5EA; color: #333; }
+        
+        /* 扫描区域优化 */
+        .scan-area { position: relative; width: 100%; aspect-ratio: 1/1; margin: 15px 0; border-radius: 16px; overflow: hidden; background: #000; display: none; }
+        #reader { width: 100% !important; height: 100% !important; }
+        #reader video { object-fit: cover !important; }
+        
+        .scan-status { position: absolute; bottom: 0; left: 0; width: 100%; background: rgba(0,0,0,0.6); color: white; padding: 10px; text-align: center; font-size: 14px; z-index: 10; }
+
+        .records { margin-top: 25px; }
+        .records-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px; }
+        .counter { background: #007AFF; color: white; padding: 2px 10px; border-radius: 10px; font-size: 12px; }
+        
+        .records-list { border: 1px solid #eee; border-radius: 12px; max-height: 250px; overflow-y: auto; }
+        .record-item { padding: 12px; border-bottom: 1px solid #f9f9f9; display: flex; justify-content: space-between; align-items: center; }
+        .record-info strong { display: block; font-size: 15px; }
+        .record-info small { color: #999; font-size: 11px; }
+        .record-level { background: #E5E5EA; padding: 4px 8px; border-radius: 6px; font-size: 12px; font-weight: bold; }
+
+        .notice { background: #FFF9E6; border: 1px solid #FFE58F; padding: 12px; border-radius: 12px; font-size: 13px; color: #856404; margin-bottom: 15px; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <div class="header">
+        <h1>作业扫码登记</h1>
+        <div class="subtitle">移动端优化版</div>
+    </div>
+
+    <div class="notice" id="envNotice">
+        💡 提示：请确保在 <b>HTTPS</b> 环境下使用，否则无法开启摄像头。
+    </div>
+
+    <div class="form-group">
+        <label>基础信息配置</label>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
+            <input type="text" id="className" class="form-control" placeholder="班级" value="三年级二班">
+            <input type="text" id="homeworkLevel" class="form-control" placeholder="等级" value="A">
+        </div>
+        <input type="text" id="homeworkName" class="form-control" style="margin-top: 8px;" placeholder="作业名称" value="数学练习册">
+    </div>
+
+    <div class="buttons">
+        <button id="startBtn" class="btn btn-primary">📷 开启摄像头扫描</button>
+        <button id="stopBtn" class="btn btn-danger" disabled>停止</button>
+        <button id="exportBtn" class="btn btn-success" disabled>导出 Excel</button>
+        <button id="clearBtn" class="btn btn-secondary">清空记录</button>
+    </div>
+
+    <div class="scan-area" id="scanArea">
+        <div id="reader"></div>
+        <div class="scan-status" id="scanStatus">等待对焦...</div>
+    </div>
+
+    <div class="records">
+        <div class="records-header">
+            <h3>本次记录</h3>
+            <span class="counter" id="recordCount">0 条</span>
+        </div>
+        <div class="records-list" id="recordsList">
+            <div style="text-align:center; padding: 30px; color: #ccc;">暂无记录</div>
+        </div>
+    </div>
+</div>
+
+<script>
+    let html5QrCode = null;
+    let records = JSON.parse(localStorage.getItem('scanRecords') || '[]');
+    const scannedCodes = new Set(JSON.parse(localStorage.getItem('scannedCodes') || '[]'));
+
+    // 状态更新
+    function updateUI() {
+        const list = document.getElementById('recordsList');
+        const count = document.getElementById('recordCount');
+        count.innerText = `${records.length} 条`;
+        document.getElementById('exportBtn').disabled = records.length === 0;
+
+        if (records.length === 0) {
+            list.innerHTML = '<div style="text-align:center; padding: 30px; color: #ccc;">暂无记录</div>';
+            return;
+        }
+
+        list.innerHTML = records.slice().reverse().map(r => `
+            <div class="record-item">
+                <div class="record-info">
+                    <strong>${r.code.substring(0,20)}${r.code.length>20?'...':''}</strong>
+                    <small>${r.time}</small>
+                </div>
+                <div class="record-level">${r.level}</div>
+            </div>
+        `).join('');
+    }
+
+    // 开始扫描
+    async function startScanning() {
+        if (window.location.protocol === 'file:') {
+            alert("❌ 无法运行：手机浏览器禁止在 file:// 协议下调用摄像头。请将文件上传至 HTTPS 服务器，或使用本地开发环境访问。");
+            return;
+        }
+
+        const scanArea = document.getElementById('scanArea');
+        const startBtn = document.getElementById('startBtn');
+        const stopBtn = document.getElementById('stopBtn');
+        
+        try {
+            // 权限预请求
+            await navigator.mediaDevices.getUserMedia({ video: true });
+            
+            scanArea.style.display = 'block';
+            html5QrCode = new Html5Qrcode("reader");
+            
+            const config = {
+                fps: 15,
+                qrbox: (viewfinderWidth, viewfinderHeight) => {
+                    let minEdge = Math.min(viewfinderWidth, viewfinderHeight);
+                    let edgeSize = Math.floor(minEdge * 0.7);
+                    return { width: edgeSize, height: edgeSize };
+                }
+            };
+
+            await html5QrCode.start(
+                { facingMode: "environment" }, 
+                config,
+                (decodedText) => {
+                    if (!scannedCodes.has(decodedText)) {
+                        const newRecord = {
+                            code: decodedText,
+                            className: document.getElementById('className').value,
+                            homeworkName: document.getElementById('homeworkName').value,
+                            level: document.getElementById('homeworkLevel').value,
+                            time: new Date().toLocaleTimeString()
+                        };
+                        records.push(newRecord);
+                        scannedCodes.add(decodedText);
+                        
+                        // 震动反馈 (部分安卓支持)
+                        if (navigator.vibrate) navigator.vibrate(100);
+                        
+                        localStorage.setItem('scanRecords', JSON.stringify(records));
+                        localStorage.setItem('scannedCodes', JSON.stringify([...scannedCodes]));
+                        
+                        document.getElementById('scanStatus').innerHTML = `✅ 识别成功: ${decodedText.substring(0,10)}...`;
+                        updateUI();
+                    } else {
+                        document.getElementById('scanStatus').innerHTML = `⚠️ 重复记录`;
+                    }
+                }
+            );
+
+            startBtn.disabled = true;
+            stopBtn.disabled = false;
+
+        } catch (err) {
+            alert("摄像头开启失败: " + err);
+            scanArea.style.display = 'none';
+        }
+    }
+
+    async function stopScanning() {
+        if (html5QrCode) {
+            await html5QrCode.stop();
+            html5QrCode.clear();
+        }
+        document.getElementById('scanArea').style.display = 'none';
+        document.getElementById('startBtn').disabled = false;
+        document.getElementById('stopBtn').disabled = true;
+    }
+
+    // 导出 Excel
+    function exportToExcel() {
+        const data = [
+            ['班级', '作业名', '二维码内容', '等级', '扫描时间'],
+            ...records.map(r => [r.className, r.homeworkName, r.code, r.level, r.time])
+        ];
+        const ws = XLSX.utils.aoa_to_sheet(data);
+        const wb = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(wb, ws, "记录");
+        XLSX.writeFile(wb, `作业记录_${new Date().getTime()}.xlsx`);
+    }
+
+    // 清除数据
+    function clearData() {
+        if (confirm("确定要清空所有记录吗？")) {
+            records = [];
+            scannedCodes.clear();
+            localStorage.clear();
+            updateUI();
+        }
+    }
+
+    document.getElementById('startBtn').addEventListener('click', startScanning);
+    document.getElementById('stopBtn').addEventListener('click', stopScanning);
+    document.getElementById('exportBtn').addEventListener('click', exportToExcel);
+    document.getElementById('clearBtn').addEventListener('click', clearData);
+
+    // 初始化检查
+    if (window.location.protocol === 'https:' || window.location.hostname === 'localhost') {
+        document.getElementById('envNotice').style.display = 'none';
+    }
+
+    updateUI();
+</script>
+
+</body>
+</html>
